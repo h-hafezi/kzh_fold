@@ -62,8 +62,8 @@ impl<F: PrimeField> EqTree<F> {
         let depth = x.len();
         let mut nodes = vec![F::ZERO; 2 * (1 << depth) - 1];
 
-        // The root node starts with value 0.
-        nodes[0] = F::ZERO;
+        // The root error is root - 1: pins the scale of the tree (homogeneous node checks alone do not).
+        nodes[0] = self.nodes[0] - F::ONE;
 
         // Build the tree
         for i in 0..depth {
