@@ -17,6 +17,7 @@ use ark_ec::pairing::Pairing;
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ff::PrimeField;
 use ark_r1cs_std::alloc::{AllocVar, AllocationMode};
+use ark_r1cs_std::boolean::Boolean;
 use ark_r1cs_std::eq::EqGadget;
 use ark_r1cs_std::fields::fp::FpVar;
 use ark_r1cs_std::fields::FieldVar;
@@ -163,6 +164,11 @@ where
             &self.kzh_acc_verifier.current_accumulator_instance_var.C_var,
         ).expect("error while enforcing equality");
 
+        // a fresh accumulator has E = 0
+        self.kzh_acc_verifier.current_accumulator_instance_var.E_var.infinity
+            .enforce_equal(&Boolean::TRUE)
+            .expect("error while enforcing equality");
+
         // pad it with some random poseidon hash
         let mut hash = PoseidonHashVar::new(cs.clone());
         for _ in 0..poseidon_num {
@@ -198,28 +204,28 @@ mod test {
     use crate::nova::cycle_fold::coprocessor::setup_shape;
     use crate::transcript::transcript::Transcript;
     use crate::transcript::transcript_var::TranscriptVar;
+    use crate::kzh_fold::kzh2_fold::Acc2SRS;
     use ark_ec::pairing::Pairing;
-    use ark_ff::Zero;
+    use ark_ec::{AffineRepr, CurveGroup, VariableBaseMSM};
+    use ark_ff::{AdditiveGroup, Zero};
     use ark_r1cs_std::alloc::{AllocVar, AllocationMode};
-    use ark_relations::r1cs::{ConstraintSystem, SynthesisMode};
+    use ark_relations::r1cs::{ConstraintSystem, ConstraintSystemRef, SynthesisMode};
     use ark_serialize::CanonicalSerialize;
     use rand::thread_rng;
     use crate::nexus_spartan::conversion::convert_crr1cs;
 
-    #[test]
-    fn test_kzh2_augmented_circuit() {
-        let poseidon_num = 0;
-
+    /// `tamper` modifies the fresh accumulator before it is folded.
+    fn synthesize_kzh2_augmented_circuit(
+        poseidon_num: usize,
+        tamper: impl FnOnce(&Acc2SRS<E>, &mut Accumulator<E>),
+    ) -> ConstraintSystemRef<F> {
         // Directly map poseidon_num to (num_vars, num_inputs)
         let (num_vars, num_inputs) = match poseidon_num {
             0 => (131072, 10),
             150 => (524288, 1685),
             1000 => (1048576, 1529),
             2000 => (2097152, 4623),
-            _ => {
-                eprintln!("Error: Invalid poseidon_num value!");
-                return;
-            }
+            _ => panic!("Error: Invalid poseidon_num value!"),
         };
 
         println!("[*] KZH2: Poseidon num: {}, Num cons: {}", poseidon_num, num_vars);
@@ -323,7 +329,8 @@ mod test {
                 y.as_slice(),
             );
 
-            let current_acc = Accumulator::new(&acc_instance, &acc_witness);
+            let mut current_acc = Accumulator::new(&acc_instance, &acc_witness);
+            tamper(&acc_srs, &mut current_acc);
 
             // println!("proof size: {}", proof.compressed_size());
             println!("acc size: {}", current_acc.compressed_size());
@@ -394,6 +401,34 @@ mod test {
 
         // run the verification function on augmented circuit
         let _ = augmented_circuit.verify::<E>(&pcs_srs, cs.clone(), &mut transcript_var, poseidon_num);
+
+        cs
+    }
+
+    /// A fresh accumulator that passes the decider by hiding its error in E.
+    #[test]
+    fn fresh_accumulator_with_nonzero_error_is_rejected() {
+        let cs = synthesize_kzh2_augmented_circuit(0, |srs, acc| {
+            for node in acc.witness.tree_y.nodes.iter_mut() {
+                *node = node.double();
+            }
+            let mut t = <E as Pairing>::G1::zero();
+            t += <E as Pairing>::G1::msm_unchecked(srs.k_x.as_slice(), acc.witness.tree_x.nodes.as_slice());
+            t += <E as Pairing>::G1::msm_unchecked(srs.k_y.as_slice(), acc.witness.tree_y.nodes.as_slice());
+            acc.instance.T = t.into_affine();
+            acc.instance.E = Accumulator::helper_function_decide(srs, acc);
+
+            assert!(!acc.instance.E.is_zero());
+            assert!(Accumulator::decide(srs, acc));
+        });
+
+        assert!(!cs.is_satisfied().unwrap());
+    }
+
+    #[test]
+    fn test_kzh2_augmented_circuit() {
+        let poseidon_num = 0;
+        let cs = synthesize_kzh2_augmented_circuit(poseidon_num, |_, _| {});
 
         assert!(cs.is_satisfied().unwrap());
         println!("augmented circuit constraints: {}", cs.num_constraints());

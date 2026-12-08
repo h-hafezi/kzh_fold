@@ -13,6 +13,7 @@ use ark_ec::pairing::Pairing;
 use ark_ec::short_weierstrass::{Affine, Projective, SWCurveConfig};
 use ark_ff::PrimeField;
 use ark_r1cs_std::alloc::{AllocVar, AllocationMode};
+use ark_r1cs_std::boolean::Boolean;
 use ark_r1cs_std::eq::EqGadget;
 use ark_r1cs_std::fields::fp::FpVar;
 use ark_r1cs_std::fields::FieldVar;
@@ -157,6 +158,11 @@ where
             &self.spartan_partial_verifier.instance.1,
             &self.kzh_acc_verifier.current_accumulator_instance_var.C_var,
         ).expect("error while enforcing equality");
+
+        // a fresh accumulator has E = 0
+        self.kzh_acc_verifier.current_accumulator_instance_var.E_var.infinity
+            .enforce_equal(&Boolean::TRUE)
+            .expect("error while enforcing equality");
 
         // pad it with some random poseidon hash
         let mut hash = PoseidonHashVar::new(cs.clone());
